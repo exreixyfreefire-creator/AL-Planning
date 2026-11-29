@@ -188,7 +188,7 @@ const TRANSLATIONS = {
     aiPlanGen: 'AI Study Plan Generator',
     aiChat: 'A/L Doubt Solver Chat',
     apiKeySet: 'Gemini API Key Saved',
-    apiKeyMissing: 'Add Gemini API Key in Settings (or use Offline Smart Fallback)',
+    apiKeyMissing: 'Built-in AI Ready (No API Key Needed)',
     configureKey: 'API Settings',
     weakSubjects: 'Weak Subjects',
     dailyFreeHours: 'Daily Free Hours',
@@ -315,7 +315,7 @@ const TRANSLATIONS = {
     aiPlanGen: 'AI අධ්‍යයන සැලසුම්කරු',
     aiChat: 'A/L ගැටළු විසඳන AI ගුරුවරයා',
     apiKeySet: 'Gemini API යතුර සුරකින ලදී',
-    apiKeyMissing: 'සැකසුම් තුළ Gemini API යතුර එක් කරන්න (නැතහොත් Offline සැලසුම භාවිතා කරන්න)',
+    apiKeyMissing: 'AI ගුරුවරයා සූදානම් (API යතුරක් අවශ්‍ය නැත)',
     configureKey: 'API සැකසුම්',
     weakSubjects: 'දුර්වල විෂයන්',
     dailyFreeHours: 'දෛනික නිදහස් පැය',
@@ -442,7 +442,7 @@ const TRANSLATIONS = {
     aiPlanGen: 'AI கற்றல் திட்ட உருவாக்கி',
     aiChat: 'A/L சந்தேகம் தீர்க்கும் AI ஆசிரியர்',
     apiKeySet: 'Gemini API திறவுகோல் சேமிக்கப்பட்டது',
-    apiKeyMissing: 'அமைப்புகளில் Gemini API திறவுகோலைச் சேர்க்கவும் (அல்லது இணையமில்லா திட்டத்தைப் பயன்படுத்துக)',
+    apiKeyMissing: 'AI ஆசிரியர் தயார் (API திறவுகோல் தேவையில்லை)',
     configureKey: 'API அமைப்புகள்',
     weakSubjects: 'பலவீனமான பாடங்கள்',
     dailyFreeHours: 'தினசரி ஓய்வு மணி',
@@ -933,7 +933,7 @@ function getDefaultState() {
       animMode: 'full',
       soundEnabled: true,
       geminiApiKey: '',
-      geminiModel: 'gemini-2.5-pro'
+      geminiModel: 'gemini-3.8-flash'
     },
     tasks: [],
     studyLogs: [],
@@ -946,6 +946,61 @@ function getDefaultState() {
 /* ==========================================================================
    9. MAIN APPLICATION COMPONENT
    ========================================================================== */
+
+async function callGeminiWithFallback(apiKey, preferredModel, payload) {
+  const trimmedKey = (apiKey || '').trim();
+
+  // If user didn't enter a personal key, use the built-in secure Vercel server endpoint (/api/gemini)
+  if (!trimmedKey) {
+    const serverRes = await fetch('/api/gemini', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: preferredModel, payload })
+    });
+    if (!serverRes.ok) {
+      let msg = `API error ${serverRes.status}`;
+      try {
+        const errData = await serverRes.json();
+        if (errData?.error) msg = errData.error;
+      } catch (_) {}
+      throw new Error(msg);
+    }
+    return await serverRes.json();
+  }
+
+  // Otherwise call Google Gemini API directly with the user's own key
+  const candidates = [
+    preferredModel,
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.6-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash'
+  ].filter((v, i, a) => v && a.indexOf(v) === i);
+
+  let lastErr = null;
+  for (const model of candidates) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': trimmedKey
+        },
+        body: JSON.stringify(payload)
+      }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      return { data, usedModel: model };
+    }
+    lastErr = new Error(`API error ${res.status}`);
+    if (res.status !== 404) break;
+  }
+  throw lastErr || new Error('Gemini API request failed');
+}
+
 export default function App() {
   const [state, setState] = useState(() => {
     const saved = safeLoadLocal();
@@ -1107,29 +1162,25 @@ export default function App() {
     }
     setRefreshingQuote(true);
     try {
-      if (state.settings.geminiApiKey.trim()) {
+      if (isOnline) {
         const langName =
           state.settings.lang === 'si' ? 'Sinhala' : state.settings.lang === 'ta' ? 'Tamil' : 'English';
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${state.settings.geminiModel}:generateContent?key=${encodeURIComponent(state.settings.geminiApiKey.trim())}`,
+        const { data } = await callGeminiWithFallback(
+          state.settings.geminiApiKey.trim(),
+          state.settings.geminiModel,
           {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [
-                {
-                  parts: [
-                    {
-                      text: `Write one short, inspiring motivational quote (max 22 words) for a Sri Lankan G.C.E. A/L Science/Maths student in ${langName}. Return only the quote text without quotation marks.`
-                    }
-                  ]
-                }
-              ]
-            })
+            contents: [
+              {
+                parts: [
+                  {
+                    text: `Write one short, inspiring motivational quote (max 22 words) for a Sri Lankan G.C.E. A/L Science/Maths student in ${langName}. Return only the quote text without quotation marks.`
+                  }
+                ]
+              }
+            ]
           }
         );
-        if (res.ok) {
-          const data = await res.json();
+        if (data) {
           const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
           if (text) {
             setOnlineQuote(text);
@@ -1504,7 +1555,7 @@ export default function App() {
   const handleGeneratePlan = async () => {
     setPlanLoading(true);
     const apiKey = state.settings.geminiApiKey.trim();
-    if (!apiKey || !isOnline) {
+    if (!isOnline) {
       const fallback = buildOfflineFallbackPlan();
       setGeneratedPlan(fallback);
       setPlanSourceLabel(
@@ -1532,20 +1583,14 @@ Return ONLY a valid JSON array (no markdown fences) of 3 to 5 study sessions for
 - "startTime": "HH:MM" (24h format)
 - "endTime": "HH:MM" (24h format)`;
 
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${state.settings.geminiModel}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      const { data, usedModel } = await callGeminiWithFallback(
+        apiKey,
+        state.settings.geminiModel,
         {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.4 }
-          })
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.4 }
         }
       );
-
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
       const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
       const jsonMatch = rawText.match(/\[[\s\S]*\]/);
       if (!jsonMatch) throw new Error('Invalid JSON response');
@@ -1558,7 +1603,7 @@ Return ONLY a valid JSON array (no markdown fences) of 3 to 5 study sessions for
         endTime: /^\d{2}:\d{2}$/.test(item.endTime) ? item.endTime : '17:30'
       }));
       setGeneratedPlan(normalized);
-      setPlanSourceLabel(`Generated with Google ${state.settings.geminiModel}`);
+      setPlanSourceLabel(`Generated with Google ${usedModel}`);
       showToast('AI Study Plan ready!', 'success');
     } catch (err) {
       const fallback = buildOfflineFallbackPlan();
@@ -1596,7 +1641,7 @@ Return ONLY a valid JSON array (no markdown fences) of 3 to 5 study sessions for
     setChatLoading(true);
 
     const apiKey = state.settings.geminiApiKey.trim();
-    if (!isOnline || !apiKey) {
+    if (!isOnline) {
       const offlineReply = !isOnline
         ? 'You are currently offline. Your question is saved in chat history—reconnect to the internet to query Google Gemini Pro, or check the A/L Hub Formula Vault for offline notes.'
         : 'Please add your Google Gemini API Key in Settings (top-right gear icon) to activate live AI Tutor answers in Sinhala, English, and Tamil.';
@@ -1620,20 +1665,14 @@ Return ONLY a valid JSON array (no markdown fences) of 3 to 5 study sessions for
         parts: [{ text: m.text }]
       }));
 
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${state.settings.geminiModel}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      const { data } = await callGeminiWithFallback(
+        apiKey,
+        state.settings.geminiModel,
         {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemCtx }] },
-            contents: [...historyPayload, { role: 'user', parts: [{ text }] }]
-          })
+          systemInstruction: { parts: [{ text: systemCtx }] },
+          contents: [...historyPayload, { role: 'user', parts: [{ text }] }]
         }
       );
-
-      if (!res.ok) throw new Error(`API error ${res.status}`);
-      const data = await res.json();
       const replyText =
         data?.candidates?.[0]?.content?.parts?.[0]?.text ||
         'No response returned from Gemini. Please try again.';
@@ -3149,7 +3188,7 @@ Return ONLY a valid JSON array (no markdown fences) of 3 to 5 study sessions for
             {/* API Key Status Banner */}
             <div className="glass-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 text-sm">
-                <Key className={`w-4 h-4 shrink-0 ${state.settings.geminiApiKey ? 'text-emerald-500' : 'text-amber-500'}`} />
+                <Key className="w-4 h-4 shrink-0 text-emerald-500" />
                 <span className="font-medium">
                   {state.settings.geminiApiKey
                     ? `${t.apiKeySet} (${state.settings.geminiModel})`
@@ -3627,9 +3666,11 @@ Return ONLY a valid JSON array (no markdown fences) of 3 to 5 study sessions for
                 onChange={(e) => updateSettings({ geminiModel: e.target.value })}
                 className={`w-full px-3 py-2 rounded-xl text-xs border ${isDark ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-300'}`}
               >
-                <option value="gemini-2.5-pro">gemini-2.5-pro (Recommended)</option>
-                <option value="gemini-1.5-pro">gemini-1.5-pro</option>
-                <option value="gemini-2.5-flash">gemini-2.5-flash (Faster)</option>
+                <option value="gemini-3.8-flash">gemini-3.8-flash (Recommended)</option>
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Fastest Free)</option>
+                <option value="gemini-3.6-flash">gemini-3.6-flash</option>
+                <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+                <option value="gemini-2.5-pro">gemini-2.5-pro (Legacy)</option>
               </select>
             </div>
 
