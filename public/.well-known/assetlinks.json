@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.alplanning.twa",
+        "sha256_cert_fingerprints": ["EA:D9:F8:53:E0:5A:E8:FC:0E:62:87:FD:86:ED:F9:6F:75:39:CD:BC:5C:D7:C0:73:38:7E:0A:2A:97:6D:0A:A6"]
+      }
+    }]
